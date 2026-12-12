@@ -32,6 +32,7 @@ from .config import (
     TrainingConfig,
     TrainRunConfig,
     UniformFeatureWeighting,
+    WindAdvectionLossConfig,
     load_config_and_datastore,
 )
 from .datastore.base import BaseDatastore
@@ -54,6 +55,7 @@ if hasattr(torch.serialization, "add_safe_globals"):
             OutputClamping,
             TrainingConfig,
             UniformFeatureWeighting,
+            WindAdvectionLossConfig
         ]
     )
 

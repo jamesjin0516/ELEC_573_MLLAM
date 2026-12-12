@@ -1,7 +1,8 @@
 # Third-party
+
 import marimo
 
-__generated_with = "0.25.1"
+__generated_with = "0.25.2"
 app = marimo.App()
 
 
@@ -15,8 +16,7 @@ def _():
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        r"""
+    mo.md(r"""
     # Hello World: Training `neural-lam` on DANRA
 
     This notebook provides a **beginner-friendly, end-to-end walkthrough** for running a minimal model training pipeline in `neural-lam` using a small, public DANRA dataset. Every step uses the Python API in `neural_lam.api`.
@@ -40,8 +40,7 @@ def _(mo):
         (Adamov et al., 2025) available at [arXiv:2504.09340](https://arxiv.org/abs/2504.09340).
     >
     > **Python Version:** Make sure you are using a Python version supported by the project (3.10-3.14).
-    """
-    )
+    """)
     return
 
 
@@ -97,8 +96,7 @@ def _(mo):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        r"""
+    mo.md(r"""
     ## 1. Environment Setup
 
     Set up the environment with [`uv`](https://docs.astral.sh/uv/) from the repository root (see the [installation guide](https://mllam.github.io/neural-lam/getting-started/installation.html)) and open this notebook with marimo:
@@ -112,8 +110,7 @@ def _(mo):
     This creates a `.venv` with the CPU build of PyTorch, marimo (from the `docs` extra) and the development dependencies. For GPU runs swap `--extra cpu` for `--extra gpu` (CUDA 13.0) or `--extra gpu-cu128` (CUDA 12.8).
 
     To run the whole tutorial non-interactively use `python docs/notebooks/hello_world_danra.py`.
-    """
-    )
+    """)
     return
 
 
@@ -126,8 +123,7 @@ def _(neural_lam):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        r"""
+    mo.md(r"""
     ## 2. Data Configuration & Preprocessing
 
     We use the **DANRA 100m winds example** already in this repo at:
@@ -142,8 +138,20 @@ def _(mo):
     `mllam_data_prep.create_dataset_zarr` reads the datastore config, fetches the data, and writes a processed `.zarr` archive next to it.
 
     > **Note:** This will download and process approximately 60–120 MB of data. It may take a few minutes on the first run.
-    """
+    """)
+    return
+
+
+@app.cell
+def _(xr):
+    ds_danra_sl = xr.open_zarr(
+        "s3://dmi-danra-05/single_levels.zarr",
+        consolidated=True,
+        storage_options={
+            "anon": True,
+        }
     )
+    ds_danra_sl
     return
 
 
@@ -151,7 +159,7 @@ def _(mo):
 def _(example_dir, fsspec, mllam_data_prep, xr):
     _zarr_path = example_dir / "danra.datastore.zarr"
     if not _zarr_path.exists():
-        # zarr 3 reads the remote inputs through an async https filesystem
+    # zarr 3 reads the remote inputs through an async https filesystem
         fsspec.config.conf["https"] = {"asynchronous": True}
         mllam_data_prep.create_dataset_zarr(
             fp_config=example_dir / "danra.datastore.yaml"
@@ -161,6 +169,24 @@ def _(example_dir, fsspec, mllam_data_prep, xr):
     ds = xr.open_zarr(_zarr_path)
     ds
     return (ds,)
+
+
+@app.cell
+def _(ds):
+    ds.x.values
+    return
+
+
+@app.cell
+def _(ds):
+    ds.lon.values
+    return
+
+
+@app.cell
+def _(ds):
+    ds.coords
+    return
 
 
 @app.cell
@@ -187,13 +213,11 @@ def _(ds, np, plt):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        r"""
+    mo.md(r"""
     ## 3. Graph Generation
 
     `neural-lam` uses a **graph** to define the message-passing structure of the GNN. `api.create_graph` builds it with [`weather-model-graphs`](https://github.com/mllam/weather-model-graphs). For this Hello World example we use the **single-level `keisler` graph** — the lightest option, ideal for CPU. See the [graph creation guide](https://mllam.github.io/neural-lam/user-guide/graphs.html) for the other archetypes and the models they work with.
-    """
-    )
+    """)
     return
 
 
@@ -210,7 +234,14 @@ def _(api, config_path, example_dir):
 
 
 @app.cell
-def _(config_path, graph_dir, load_config_and_datastore, np, plot_graph, utils):
+def _(
+    config_path,
+    graph_dir,
+    load_config_and_datastore,
+    np,
+    plot_graph,
+    utils,
+):
     # Interactive 3D view of the grid and mesh nodes and their connections
     _, _datastore, _ = load_config_and_datastore(config_path=config_path)
     _xy = _datastore.get_xy("state", stacked=True)
@@ -229,8 +260,7 @@ def _(config_path, graph_dir, load_config_and_datastore, np, plot_graph, utils):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        r"""
+    mo.md(r"""
     ## 4. Training on CPU
 
     `api.train` takes the same options as `python -m neural_lam.train_model`, as keyword arguments. We train the `graph_lam` model for **1 epoch** on the single-level graph:
@@ -247,8 +277,7 @@ def _(mo):
     It returns a `Run` handle with the run directory and the checkpoint path.
 
     **About logging:** By default, `neural-lam` logs via [Weights & Biases](https://wandb.ai). To suppress W&B upload during this demo, the import cell sets `WANDB_MODE=offline` so metrics are saved locally without requiring a W&B account or login.
-    """
-    )
+    """)
     return
 
 
@@ -271,13 +300,11 @@ def _(api, config_path, graph_name):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        r"""
+    mo.md(r"""
     ## 5. Evaluation & Visualization
 
     `api.evaluate` loads the checkpoint from training and runs the test set. The returned `Run` points to the plots it writes: the test RMSE per lead time (`rmse_plot`) and, with `create_gif=True`, a GIF per variable for each of the `n_example_pred` example forecasts (`example_plots(i)`).
-    """
-    )
+    """)
     return
 
 
@@ -314,8 +341,7 @@ def _(eval_run, mo):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        r"""
+    mo.md(r"""
     ## 6. Scaling Tips & Next Steps
 
     ### 🔁 Use a larger / hierarchical graph
@@ -340,8 +366,7 @@ def _(mo):
     - [mllam-data-prep](https://github.com/mllam/mllam-data-prep)
     - [Graph-based Neural Weather Prediction for Limited Area Modeling (NeurIPS 2023 CCAI workshop)](https://arxiv.org/abs/2309.17370)
     - [Probabilistic Weather Forecasting with Hierarchical GNNs (NeurIPS 2024)](https://arxiv.org/abs/2406.04759)
-    """
-    )
+    """)
     return
 
 

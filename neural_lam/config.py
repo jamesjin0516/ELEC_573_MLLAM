@@ -2,6 +2,7 @@
 
 # Standard library
 import dataclasses
+import math
 from pathlib import Path
 from typing import cast
 
@@ -97,6 +98,35 @@ class OutputClamping:
 
 
 @dataclasses.dataclass
+class WindAdvectionLossConfig:
+    """
+    Configuration for the optional pressure-free horizontal wind loss.
+
+    Attributes
+    ----------
+    weight : float
+        Non-negative multiplier for the normalized wind-advection loss.
+        A value of 0.0 disables it.
+    u_variable : str
+        State feature name for the eastward wind component.
+    v_variable : str
+        State feature name for the northward wind component.
+    """
+
+    weight: float = 0.0
+    u_variable: str = "u10"
+    v_variable: str = "v10"
+
+    def __post_init__(self) -> None:
+        """Validate the loss weight."""
+        if not math.isfinite(self.weight) or self.weight < 0:
+            raise ValueError(
+                "Wind-advection loss weight must be finite and non-negative, "
+                f"got {self.weight}."
+            )
+
+
+@dataclasses.dataclass
 class TrainingConfig:
     """
     Configuration related to training neural-lam
@@ -111,6 +141,9 @@ class TrainingConfig:
     output_clamping : OutputClamping
         Per-feature lower / upper clamping bounds applied to the model output.
         Defaults to an empty ``OutputClamping`` (no clamping).
+    wind_advection_loss : WindAdvectionLossConfig
+        Optional pressure-free horizontal wind-advection loss. Disabled by
+        default.
     """
 
     state_feature_weighting: (
@@ -119,6 +152,9 @@ class TrainingConfig:
 
     output_clamping: OutputClamping = dataclasses.field(
         default_factory=OutputClamping
+    )
+    wind_advection_loss: WindAdvectionLossConfig = dataclasses.field(
+        default_factory=WindAdvectionLossConfig
     )
 
 

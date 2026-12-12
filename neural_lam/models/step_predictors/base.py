@@ -191,6 +191,22 @@ class StepPredictor(nn.Module, ABC):
             deviation. Dims: same as ``prev_state``.
         """
 
+    def forward_with_grid_embeddings(
+        self,
+        prev_state: torch.Tensor,
+        prev_prev_state: torch.Tensor,
+        forcing: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
+        """
+        Return a prediction and its per-grid-node hidden representation.
+
+        Models without an exposed grid-node representation should leave this
+        method unimplemented.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not expose grid-node embeddings."
+        )
+
     def prepare_clamping_params(self, datastore: BaseDatastore) -> None:
         """
         Prepare parameters for clamping predicted values to valid range.

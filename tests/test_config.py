@@ -31,6 +31,26 @@ def test_config_serialization(state_weighting_config):
     assert c == c.from_yaml(c.to_yaml())
 
 
+def test_wind_advection_config_defaults_to_disabled_and_serializes():
+    """Old and new configs retain the default-off wind loss setting."""
+    config = nlconfig.NeuralLAMConfig.from_yaml(yaml_training_defaults)
+    assert config.training.wind_advection_loss.weight == 0.0
+
+    config.training.wind_advection_loss = nlconfig.WindAdvectionLossConfig(
+        weight=0.25,
+        u_variable="u10",
+        v_variable="v10",
+    )
+    assert config == config.from_yaml(config.to_yaml())
+
+
+@pytest.mark.parametrize("weight", [-1.0, float("inf"), float("nan")])
+def test_wind_advection_config_rejects_invalid_weights(weight):
+    """Weights must be finite and non-negative."""
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        nlconfig.WindAdvectionLossConfig(weight=weight)
+
+
 yaml_training_defaults = """
 datastores:
   main:

@@ -4,7 +4,10 @@
 import json
 import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
+
+# Third-party
+import torch
 
 # Local
 from . import train_model as train_model_script
@@ -20,6 +23,58 @@ from .config import (
 from .create_graph_with_wmg import create_graph_from_datastore
 from .datastore.base import BaseDatastore
 from .train_model import Run
+
+
+class GridEmbeddingPredictor(Protocol):
+    """Step predictor exposing hidden features on the spatial grid."""
+
+    def forward_with_grid_embeddings(
+        self,
+        prev_state: torch.Tensor,
+        prev_prev_state: torch.Tensor,
+        forcing: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]: ...
+
+
+def extract_grid_node_embeddings(
+    predictor: GridEmbeddingPredictor,
+    prev_state: torch.Tensor,
+    prev_prev_state: torch.Tensor,
+    forcing: torch.Tensor,
+) -> torch.Tensor:
+    """
+    Extract grid-node hidden features for one predictor input batch.
+
+    The predictor must implement ``forward_with_grid_embeddings`` and should
+    be in evaluation mode. Inputs must use the same standardization and shapes
+    as a normal step-predictor call.
+
+    Parameters
+    ----------
+    predictor : GridEmbeddingPredictor
+        Initialized predictor, including trained checkpoint weights.
+    prev_state : torch.Tensor
+        Current standardized state, shape
+        ``(B, num_grid_nodes, num_state_vars)``.
+    prev_prev_state : torch.Tensor
+        Previous standardized state, same shape as ``prev_state``.
+    forcing : torch.Tensor
+        Standardized forcing, shape
+        ``(B, num_grid_nodes, num_forcing_vars)``.
+
+    Returns
+    -------
+    torch.Tensor
+        Grid-node hidden features with shape
+        ``(B, num_grid_nodes, hidden_dim)``.
+    """
+    with torch.inference_mode():
+        _, _, grid_node_embeddings = predictor.forward_with_grid_embeddings(
+            prev_state,
+            prev_prev_state,
+            forcing,
+        )
+    return grid_node_embeddings
 
 
 def train(

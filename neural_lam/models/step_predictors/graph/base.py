@@ -231,13 +231,28 @@ class BaseGraphModel(StepPredictor):
         prev_prev_state: torch.Tensor,
         forcing: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Advance the state by one step and return the prediction."""
+        new_state, pred_std, _ = self.forward_with_grid_embeddings(
+            prev_state,
+            prev_prev_state,
+            forcing,
+        )
+        return new_state, pred_std
+
+    def forward_with_grid_embeddings(
+        self,
+        prev_state: torch.Tensor,
+        prev_prev_state: torch.Tensor,
+        forcing: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
         """
         Advance the state by one step using the encode-process-decode
         graph pipeline: embed grid + edge features, map grid -> mesh via
         the g2m GNN, run the (subclass-defined) processor on the mesh,
         decode mesh -> grid via the m2g GNN, project to a state delta,
         rescale with difference statistics, and add to ``prev_state``
-        (with optional clamping). Returns ``(X_{t+1}, optional std)``.
+        (with optional clamping). Also return the grid-node hidden features
+        immediately before ``output_map``.
 
         Parameters
         ----------
@@ -268,6 +283,10 @@ class BaseGraphModel(StepPredictor):
             True, otherwise ``None``. Per-feature predicted standard
             deviation (raw softplus output, not rescaled by diff
             statistics). Dims: same as ``prev_state``.
+        grid_node_embeddings : torch.Tensor
+            Shape ``(B, num_grid_nodes, hidden_dim)``. Hidden grid-node
+            representations after mesh-to-grid message passing and before
+            projection to state variables.
         """
         batch_size = prev_state.shape[0]
 
@@ -341,4 +360,4 @@ class BaseGraphModel(StepPredictor):
         # Clamp values to valid range (also add the delta to the previous state)
         new_state = self.get_clamped_new_state(rescaled_delta_mean, prev_state)
 
-        return new_state, pred_std
+        return new_state, pred_std, grid_rep

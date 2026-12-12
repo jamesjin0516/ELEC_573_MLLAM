@@ -7,9 +7,10 @@ import torch
 
 # Local
 from ... import metrics
-from ...config import NeuralLAMConfig
+from ...config import NeuralLAMConfig, WindAdvectionLossConfig
 from ...datastore import BaseDatastore
 from ...loss_weighting import get_per_var_std
+from ...physics import WindAdvectionLoss
 from ..step_predictors.base import StepPredictor
 from .autoregressive import unroll_forecast
 from .base import BaseForecaster
@@ -30,6 +31,7 @@ class BaseDeterministicForecaster(BaseForecaster):
     """
 
     per_var_std: torch.Tensor | None
+    wind_advection_loss: WindAdvectionLoss | None
 
     def __init__(
         self,
@@ -69,6 +71,189 @@ class BaseDeterministicForecaster(BaseForecaster):
             else None
         )
         self.register_buffer("per_var_std", per_var_std, persistent=False)
+        self.wind_advection_weight = (
+            config.training.wind_advection_loss.weight
+            if config is not None
+            else 0.0
+        )
+        self.register_buffer("wind_state_indices", None, persistent=False)
+        self.register_buffer("wind_state_mean", None, persistent=False)
+        self.register_buffer("wind_state_std", None, persistent=False)
+        self.wind_advection_loss = None
+        if self.wind_advection_weight > 0:
+            if config is None:
+                raise ValueError(
+                    "Wind-advection loss requires a NeuralLAMConfig."
+                )
+            self._initialize_wind_advection_loss(
+                config.training.wind_advection_loss
+            )
+
+    def _initialize_wind_advection_loss(
+        self, loss_config: WindAdvectionLossConfig
+    ) -> None:
+        """
+        Initialize wind metadata, physical-unit conversion and grid geometry.
+
+        Parameters
+        ----------
+        loss_config : WindAdvectionLossConfig
+            Configuration selecting the loss weight and wind feature names.
+
+        Raises
+        ------
+        ValueError
+            If the datastore lacks the configured variables, compatible units,
+            standardization statistics, or a two-dimensional rectilinear grid.
+        """
+        wind_names = [loss_config.u_variable, loss_config.v_variable]
+        if wind_names[0] == wind_names[1]:
+            raise ValueError(
+                "Wind-advection loss requires distinct u and v variables."
+            )
+        state_names = self.datastore.get_vars_names(category="state")
+        missing_names = set(wind_names) - set(state_names)
+        if missing_names:
+            raise ValueError(
+                "Wind-advection loss variables are missing from state "
+                f"features: {sorted(missing_names)}."
+            )
+
+        state_units = self.datastore.get_vars_units(category="state")
+        supported_wind_units = {"ms**-1", "ms-1", "m/s"}
+        wind_units = [
+            state_units[state_names.index(name)]
+            .lower()
+            .replace(" ", "")
+            .replace("^", "")
+            for name in wind_names
+        ]
+        if any(unit not in supported_wind_units for unit in wind_units):
+            raise ValueError(
+                "Wind-advection loss requires u and v in metres per second; "
+                f"got units {wind_units}."
+            )
+
+        standardization = self.datastore.get_standardization_dataarray(
+            category="state"
+        )
+        selected_mean_da = standardization.state_mean.sel(
+            state_feature=wind_names
+        )
+        selected_std_da = standardization.state_std.sel(
+            state_feature=wind_names
+        )
+        if any(
+            dimension not in {"grid_index", "state_feature"}
+            for dimension in selected_mean_da.dims
+        ) or any(
+            dimension not in {"grid_index", "state_feature"}
+            for dimension in selected_std_da.dims
+        ):
+            raise ValueError(
+                "Wind-advection loss only supports global or per-grid state "
+                "standardization statistics."
+            )
+        stat_dims = (
+            ("grid_index", "state_feature")
+            if "grid_index" in selected_mean_da.dims
+            else ("state_feature",)
+        )
+        selected_mean = selected_mean_da.transpose(*stat_dims).values
+        selected_std = selected_std_da.transpose(*stat_dims).values
+        selected_diff_std = (
+            standardization.state_diff_std_standardized.sel(
+                state_feature=wind_names
+            )
+            .transpose(*stat_dims)
+            .values
+            * selected_std
+        )
+        if selected_mean.ndim not in {1, 2} or (
+            selected_std.shape != selected_mean.shape
+        ):
+            raise ValueError(
+                "Wind-advection loss supports state statistics shaped as "
+                "(state_feature,) or (grid_index, state_feature)."
+            )
+        if selected_diff_std.shape != selected_mean.shape:
+            raise ValueError(
+                "Wind-advection loss requires one-step difference statistics "
+                "matching the state mean/std shape."
+            )
+        if not torch.isfinite(torch.as_tensor(selected_mean)).all() or (
+            not torch.isfinite(torch.as_tensor(selected_std)).all()
+        ) or (torch.as_tensor(selected_std) <= 0).any():
+            raise ValueError(
+                "Wind-advection loss requires finite state means and positive "
+                "finite state standard deviations."
+            )
+
+        timestep_seconds = self.datastore.step_length.total_seconds()
+        acceleration_scale = torch.as_tensor(
+            selected_diff_std / timestep_seconds, dtype=torch.float32
+        )
+        if not self.datastore.is_on_rectilinear_grid:
+            raise ValueError(
+                "Wind-advection loss requires a two-dimensional rectilinear "
+                "grid to construct physical neighbours."
+            )
+        grid_shape = self.datastore.rectilinear_grid_shape
+        if grid_shape.x < 2 or grid_shape.y < 2:
+            raise ValueError(
+                "Wind-advection loss requires at least two grid points on "
+                "each spatial axis."
+            )
+        if selected_mean.ndim == 2 and selected_mean.shape[0] != (
+            grid_shape.x * grid_shape.y
+        ):
+            raise ValueError(
+                "Per-grid wind statistics do not match the datastore grid."
+            )
+
+        self.wind_state_indices = torch.tensor(
+            [state_names.index(name) for name in wind_names],
+            dtype=torch.long,
+        )
+        self.wind_state_mean = torch.as_tensor(
+            selected_mean, dtype=torch.float32
+        )
+        self.wind_state_std = torch.as_tensor(selected_std, dtype=torch.float32)
+        self.wind_advection_loss = WindAdvectionLoss(
+            xy=self.datastore.get_xy(category="state", stacked=True),
+            grid_shape=(grid_shape.x, grid_shape.y),
+            timestep_seconds=timestep_seconds,
+            acceleration_scale=acceleration_scale,
+        )
+
+    def _wind_in_physical_units(self, state: torch.Tensor) -> torch.Tensor:
+        """
+        Extract the configured wind variables and undo state standardization.
+
+        Parameters
+        ----------
+        state : torch.Tensor
+            Shape ``(..., num_grid_nodes, num_state_vars)``. Standardized state.
+
+        Returns
+        -------
+        torch.Tensor
+            Shape ``(..., num_grid_nodes, 2)``. Physical u/v wind in m/s.
+
+        Raises
+        ------
+        RuntimeError
+            If wind-advection loss is disabled.
+        """
+        if self.wind_state_indices is None or self.wind_state_mean is None or (
+            self.wind_state_std is None
+        ):
+            raise RuntimeError(
+                "Wind physical-unit conversion requested while "
+                "wind-advection loss is disabled."
+            )
+        wind_standardized = state.index_select(-1, self.wind_state_indices)
+        return wind_standardized * self.wind_state_std + self.wind_state_mean
 
     def compute_training_loss(
         self,
@@ -117,7 +302,8 @@ class BaseDeterministicForecaster(BaseForecaster):
             Scalar. The scoring rule applied to the forecast, averaged over
             batch and time.
         loss_components : dict of {str: torch.Tensor}
-            Empty; the deterministic objective has no separate components.
+            The unweighted ``wind_advection_loss`` when enabled; empty
+            otherwise.
 
         Raises
         ------
@@ -143,7 +329,20 @@ class BaseDeterministicForecaster(BaseForecaster):
             pred_std,
             mask=interior_mask_bool,
         )
-        return torch.mean(step_losses), {}
+        batch_loss = torch.mean(step_losses)
+        loss_components: dict[str, torch.Tensor] = {}
+        if self.wind_advection_loss is not None:
+            current_states = torch.cat(
+                (init_states[:, 1:2], prediction[:, :-1]), dim=1
+            )
+            wind_loss = self.wind_advection_loss(
+                predicted_wind=self._wind_in_physical_units(prediction),
+                current_wind=self._wind_in_physical_units(current_states),
+                interior_mask=interior_mask_bool,
+            )
+            batch_loss = batch_loss + self.wind_advection_weight * wind_loss
+            loss_components["wind_advection_loss"] = wind_loss
+        return batch_loss, loss_components
 
     def _resolve_pred_std(
         self, pred_std: torch.Tensor | None
